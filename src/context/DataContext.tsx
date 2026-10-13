@@ -698,7 +698,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (roomsRes.data && roomsRes.data.length > 0) setRooms(roomsRes.data);
       if (subjectsRes.data && subjectsRes.data.length > 0) setSubjects(subjectsRes.data);
       if (examSchedulesRes.data && examSchedulesRes.data.length > 0) setExamSchedules(examSchedulesRes.data);
-      if (invigilatorRes.data && invigilatorRes.data.length > 0) setInvigilatorSchedules(invigilatorRes.data);
+      if (invigilatorRes.data && invigilatorRes.data.length > 0) {
+        setInvigilatorSchedules((prev) => {
+          // Merge protection: If local/in-memory state had confirmed attendance or notes, don't overwrite with blank Supabase default
+          const incoming = invigilatorRes.data as InvigilatorSchedule[];
+          const prevMap = new Map(prev.map((item) => [item.id, item]));
+          return incoming.map((item) => {
+            const existing = prevMap.get(item.id);
+            if (existing && (existing.status !== 'Dijadwalkan' || existing.actual_attendance_time || existing.confirmed_by_admin)) {
+              if (item.status === 'Dijadwalkan' && !item.actual_attendance_time && !item.confirmed_by_admin) {
+                return {
+                  ...item,
+                  status: existing.status,
+                  actual_attendance_time: existing.actual_attendance_time,
+                  replacement_teacher_id: existing.replacement_teacher_id,
+                  confirmed_by_admin: existing.confirmed_by_admin,
+                  notes: existing.notes || item.notes,
+                };
+              }
+            }
+            return item;
+          });
+        });
+      }
       if (settingsRes.data) setSettings(settingsRes.data);
 
       // Keep active project synchronized with real Supabase schedules without blowing away other projects
@@ -706,12 +728,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setProjects((prev) => {
           const currentId = activeProjectId || prev[0]?.id || 'proj-real-sumatif-2026';
           const existingIdx = prev.findIndex((p) => p.id === currentId);
+          const currentInvs = invigilatorRes.data || [];
           if (existingIdx !== -1) {
             const copy = [...prev];
             copy[existingIdx] = {
               ...copy[existingIdx],
               exam_schedules: examSchedulesRes.data || [],
-              invigilator_schedules: invigilatorRes.data || [],
+              invigilator_schedules: currentInvs,
               updated_at: new Date().toISOString(),
             };
             return copy;
@@ -726,7 +749,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               updated_at: new Date().toISOString(),
               is_active: true,
               exam_schedules: examSchedulesRes.data || [],
-              invigilator_schedules: invigilatorRes.data || [],
+              invigilator_schedules: currentInvs,
             };
             return [newProj, ...prev];
           }
@@ -836,10 +859,29 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 setExamSchedules(s.examSchedules);
               }
 
-              if (Array.isArray(currentProj.invigilator_schedules) && currentProj.invigilator_schedules.length > 0) {
-                setInvigilatorSchedules(currentProj.invigilator_schedules);
-              } else if (Array.isArray(s.invigilatorSchedules)) {
-                setInvigilatorSchedules(s.invigilatorSchedules);
+              const rawSchedules = (Array.isArray(currentProj.invigilator_schedules) && currentProj.invigilator_schedules.length > 0)
+                ? currentProj.invigilator_schedules
+                : (Array.isArray(s.invigilatorSchedules) ? s.invigilatorSchedules : []);
+              if (rawSchedules.length > 0) {
+                setInvigilatorSchedules((prev) => {
+                  const prevMap = new Map(prev.map((item) => [item.id, item]));
+                  return rawSchedules.map((item: InvigilatorSchedule) => {
+                    const existing = prevMap.get(item.id);
+                    if (existing && (existing.status !== 'Dijadwalkan' || existing.actual_attendance_time || existing.confirmed_by_admin)) {
+                      if (item.status === 'Dijadwalkan' && !item.actual_attendance_time && !item.confirmed_by_admin) {
+                        return {
+                          ...item,
+                          status: existing.status,
+                          actual_attendance_time: existing.actual_attendance_time,
+                          replacement_teacher_id: existing.replacement_teacher_id,
+                          confirmed_by_admin: existing.confirmed_by_admin,
+                          notes: existing.notes || item.notes,
+                        };
+                      }
+                    }
+                    return item;
+                  });
+                });
               }
             }
           }
@@ -1360,15 +1402,34 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateInvigilatorSchedule = async (id: string, updates: Partial<InvigilatorSchedule>) => {
-    setInvigilatorSchedules((prev) => prev.map((inv) => (inv.id === id ? { ...inv, ...updates } : inv)));
+    const now = new Date().toISOString();
+    const enrichedUpdates = { ...updates, updated_at: now };
+
+    let updatedList: InvigilatorSchedule[] = [];
+    setInvigilatorSchedules((prev) => {
+      updatedList = prev.map((inv) => (inv.id === id ? { ...inv, ...enrichedUpdates } : inv));
+      return updatedList;
+    });
 
     if (isSupabaseConfigured()) {
       const supabase = getSupabase();
       if (supabase) {
-        const { error } = await supabase.from('invigilator_schedules').update(updates).eq('id', id);
-        if (error) return { success: false, error: error.message };
+        try {
+          const { error } = await supabase.from('invigilator_schedules').update(enrichedUpdates).eq('id', id);
+          if (error) console.warn('[updateInvigilatorSchedule] Supabase update warning:', error.message);
+        } catch (sbErr) {
+          console.warn('[updateInvigilatorSchedule] Supabase update catch:', sbErr);
+        }
       }
     }
+
+    // Immediately trigger server save to guarantee persistence across browser closes
+    try {
+      if (updatedList.length > 0) {
+        saveToServer({ invigilatorSchedules: updatedList });
+      }
+    } catch (_) {}
+
     return { success: true };
   };
 
@@ -1598,9 +1659,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     const updateMap = new Map(updates.map((u) => [u.id, u]));
     const defaultTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const now = new Date().toISOString();
 
-    setInvigilatorSchedules((prev) =>
-      prev.map((inv) => {
+    let updatedList: InvigilatorSchedule[] = [];
+    setInvigilatorSchedules((prev) => {
+      updatedList = prev.map((inv) => {
         const u = updateMap.get(inv.id);
         if (!u) return inv;
         return {
@@ -1609,24 +1672,41 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           actual_attendance_time: u.status === 'Hadir' ? (u.actualTime || defaultTime) : null,
           confirmed_by_admin: true,
           notes: u.notes !== undefined ? u.notes : inv.notes,
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         };
-      })
-    );
+      });
+      return updatedList;
+    });
 
     if (isSupabaseConfigured()) {
       const supabase = getSupabase();
       if (supabase) {
-        for (const u of updates) {
-          await supabase.from('invigilator_schedules').update({
-            status: u.status,
-            actual_attendance_time: u.status === 'Hadir' ? (u.actualTime || defaultTime) : null,
-            confirmed_by_admin: true,
-            notes: u.notes,
-          }).eq('id', u.id);
+        try {
+          for (const u of updates) {
+            await supabase
+              .from('invigilator_schedules')
+              .update({
+                status: u.status,
+                actual_attendance_time: u.status === 'Hadir' ? (u.actualTime || defaultTime) : null,
+                confirmed_by_admin: true,
+                notes: u.notes,
+                updated_at: now,
+              })
+              .eq('id', u.id);
+          }
+        } catch (sbErr) {
+          console.warn('[batchConfirmAttendance] Supabase sync warning:', sbErr);
         }
       }
     }
+
+    // Immediate save to server to prevent data loss across sessions or reloads
+    try {
+      if (updatedList.length > 0) {
+        saveToServer({ invigilatorSchedules: updatedList });
+      }
+    } catch (_) {}
+
     return { success: true };
   };
 

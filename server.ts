@@ -241,6 +241,27 @@ async function startServer() {
           // If incoming payload has empty invigilatorSchedules, preserve current schedules if available
           if ((!payload.invigilatorSchedules || payload.invigilatorSchedules.length === 0) && current.invigilatorSchedules && current.invigilatorSchedules.length > 0) {
             payload.invigilatorSchedules = current.invigilatorSchedules;
+          } else if (Array.isArray(payload.invigilatorSchedules) && Array.isArray(current.invigilatorSchedules)) {
+            // Merge protection: If current on-disk data had confirmed attendance or notes that incoming payload lacks, preserve the confirmed attendance
+            const incomingMap = new Map(payload.invigilatorSchedules.map((inv: any) => [inv.id, inv]));
+            payload.invigilatorSchedules = payload.invigilatorSchedules.map((inv: any) => {
+              const diskItem = current.invigilatorSchedules.find((c: any) => c.id === inv.id);
+              if (diskItem && (diskItem.status !== 'Dijadwalkan' || diskItem.actual_attendance_time || diskItem.confirmed_by_admin)) {
+                // If the incoming schedule was left as default 'Dijadwalkan' without attendance info, preserve the recorded attendance
+                if (inv.status === 'Dijadwalkan' && !inv.actual_attendance_time && !inv.confirmed_by_admin) {
+                  return {
+                    ...inv,
+                    status: diskItem.status,
+                    actual_attendance_time: diskItem.actual_attendance_time,
+                    replacement_teacher_id: diskItem.replacement_teacher_id,
+                    confirmed_by_admin: diskItem.confirmed_by_admin,
+                    notes: diskItem.notes || inv.notes,
+                    updated_at: diskItem.updated_at || inv.updated_at,
+                  };
+                }
+              }
+              return inv;
+            });
           }
         } catch (_) {}
       }

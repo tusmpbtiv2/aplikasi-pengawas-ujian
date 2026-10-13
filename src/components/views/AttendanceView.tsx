@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   UserCheck,
   Calendar,
@@ -64,6 +64,18 @@ export const AttendanceView: React.FC = () => {
     if (uniqueDates.includes(today)) return today;
     return uniqueDates[0] || '';
   });
+
+  // Automatically adjust selectedDate if uniqueDates change and selectedDate is not among them
+  useEffect(() => {
+    if (uniqueDates.length > 0 && (!selectedDate || !uniqueDates.includes(selectedDate))) {
+      const today = new Date().toISOString().split('T')[0];
+      if (uniqueDates.includes(today)) {
+        setSelectedDate(today);
+      } else {
+        setSelectedDate(uniqueDates[0]);
+      }
+    }
+  }, [uniqueDates, selectedDate]);
 
   const [selectedSession, setSelectedSession] = useState<string>('ALL');
   const [selectedBuilding, setSelectedBuilding] = useState<string>('ALL');
@@ -214,21 +226,29 @@ export const AttendanceView: React.FC = () => {
 
   // Batch confirm all visible as Hadir
   const handleBatchConfirmAllVisible = async () => {
-    const targetIds = dailySchedules.filter((s) => s.status !== 'Hadir').map((s) => s.id);
-    if (targetIds.length === 0) {
+    const unconfirmedItems = dailySchedules.filter((s) => s.status !== 'Hadir');
+    if (unconfirmedItems.length === 0) {
       toastSuccess('Semua pengawas pada filter ini sudah terkonfirmasi Hadir.');
       return;
     }
 
-    const updates = targetIds.map((id) => ({
-      id,
-      status: 'Hadir' as const,
-      actualTime: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
-    }));
+    const defaultTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const updates: { id: string; status: 'Hadir'; actualTime?: string }[] = [];
+
+    unconfirmedItems.forEach((item) => {
+      const ids = Array.isArray(item.allInvIds) && item.allInvIds.length > 0 ? item.allInvIds : [item.id];
+      ids.forEach((id) => {
+        updates.push({
+          id,
+          status: 'Hadir',
+          actualTime: defaultTime,
+        });
+      });
+    });
 
     const res = await batchConfirmAttendance(updates);
     if (res.success) {
-      toastSuccess(`Berhasil mengonfirmasi Hadir untuk ${targetIds.length} pengawas.`);
+      toastSuccess(`Berhasil mengonfirmasi Hadir untuk ${unconfirmedItems.length} ruangan/pengawas.`);
       setSelectedScheduleIds([]);
     } else {
       toastError(res.error || 'Gagal konfirmasi massal.');
@@ -242,15 +262,24 @@ export const AttendanceView: React.FC = () => {
       return;
     }
 
-    const updates = selectedScheduleIds.map((id) => ({
-      id,
-      status,
-      actualTime: status === 'Hadir' ? new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : undefined,
-    }));
+    const defaultTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const selectedItems = dailySchedules.filter((s) => selectedScheduleIds.includes(s.id));
+    const updates: { id: string; status: 'Hadir' | 'Izin' | 'Sakit' | 'Alpha'; actualTime?: string }[] = [];
+
+    selectedItems.forEach((item) => {
+      const ids = Array.isArray(item.allInvIds) && item.allInvIds.length > 0 ? item.allInvIds : [item.id];
+      ids.forEach((id) => {
+        updates.push({
+          id,
+          status,
+          actualTime: status === 'Hadir' ? defaultTime : undefined,
+        });
+      });
+    });
 
     const res = await batchConfirmAttendance(updates);
     if (res.success) {
-      toastSuccess(`Berhasil memperbarui ${selectedScheduleIds.length} pengawas menjadi ${status}.`);
+      toastSuccess(`Berhasil memperbarui ${selectedItems.length} pengawas menjadi ${status}.`);
       setSelectedScheduleIds([]);
     } else {
       toastError(res.error || 'Gagal update status terpilih.');
