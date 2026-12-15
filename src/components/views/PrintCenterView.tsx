@@ -631,17 +631,27 @@ export const PrintCenterView: React.FC = () => {
           </div>
 
           {/* F4 Attendance Table (Susunan Kolom: No, Ruang, Sesi/Waktu, Mapel, Nama Pengawas, Kode, Tanda Tangan, Ket) */}
-          <table className="w-full text-left border-collapse border border-black text-xs text-black">
+          <table className="w-full table-fixed text-left border-collapse border border-black text-[11px] print:text-[10.5px] leading-tight text-black">
+            <colgroup>
+              <col className="w-[4%]" />
+              <col className="w-[10%]" />
+              <col className="w-[13%]" />
+              <col className="w-[17%]" />
+              <col className="w-[24%]" />
+              <col className="w-[8%]" />
+              <col className="w-[15%]" />
+              <col className="w-[9%]" />
+            </colgroup>
             <thead>
               <tr className="bg-slate-100 print:bg-transparent border-b border-black text-center font-bold">
-                <th className="border border-black py-2 px-2 w-10">No</th>
-                <th className="border border-black py-2 px-3 w-28">Ruang</th>
-                <th className="border border-black py-2 px-2 w-28">Sesi / Waktu</th>
-                <th className="border border-black py-2 px-3">Mata Pelajaran</th>
-                <th className="border border-black py-2 px-3">Nama Pengawas</th>
-                <th className="border border-black py-2 px-2 w-16">Kode</th>
-                <th className="border border-black py-2 px-3 w-36">Tanda Tangan</th>
-                <th className="border border-black py-2 px-2 w-20">Ket.</th>
+                <th className="border border-black py-1.5 px-1">No</th>
+                <th className="border border-black py-1.5 px-1.5">Ruang</th>
+                <th className="border border-black py-1.5 px-1">Sesi / Waktu</th>
+                <th className="border border-black py-1.5 px-1.5">Mata Pelajaran</th>
+                <th className="border border-black py-1.5 px-1.5">Nama Pengawas</th>
+                <th className="border border-black py-1.5 px-1">Kode</th>
+                <th className="border border-black py-1.5 px-1.5">Tanda Tangan</th>
+                <th className="border border-black py-1.5 px-1">Ket.</th>
               </tr>
             </thead>
             <tbody>
@@ -655,43 +665,51 @@ export const PrintCenterView: React.FC = () => {
                 f4AttendanceData.map((item, index) => {
                   const isOdd = (index + 1) % 2 !== 0;
                   return (
-                    <tr key={`${item.id}_${index}`} className="border-b border-black">
-                      <td className="border border-black py-2 px-2 text-center font-medium">{index + 1}</td>
-                      <td className="border border-black py-2 px-3">
-                        <strong className="block">{item.room?.name || 'Ruang'}</strong>
+                    <tr key={`${item.id}_${index}`} className="border-b border-black print:break-inside-avoid">
+                      <td className="border border-black py-1.5 px-1 text-center font-medium align-middle">
+                        {index + 1}
+                      </td>
+                      <td className="border border-black py-1.5 px-1.5 align-middle">
+                        <strong className="block whitespace-nowrap">{item.room?.name || 'Ruang'}</strong>
                         {item.building?.code && (
-                          <span className="text-[10px] text-slate-600 block">{item.building.code}</span>
+                          <span className="text-[10px] text-slate-600 block whitespace-nowrap">
+                            {item.building.code}
+                          </span>
                         )}
                       </td>
-                      <td className="border border-black py-2 px-2 text-center text-[11px]">
-                        <span className="font-semibold block">{item.exam?.session || '-'}</span>
-                        <span className="text-[10px] text-slate-600 font-mono">
+                      <td className="border border-black py-1.5 px-1 text-center align-middle">
+                        <span className="font-semibold block whitespace-nowrap">{item.exam?.session || '-'}</span>
+                        <span className="text-[10px] text-slate-600 font-mono block whitespace-nowrap">
                           {item.exam?.start_time.slice(0, 5)} - {item.exam?.end_time.slice(0, 5)}
                         </span>
                       </td>
-                      <td className="border border-black py-2 px-3 font-medium">
+                      <td className="border border-black py-1.5 px-1.5 font-medium align-middle wrap-break-word">
                         {item.subject?.name || '-'}
                       </td>
-                      <td className="border border-black py-2 px-3 font-semibold">
+                      <td className="border border-black py-1.5 px-1.5 font-semibold align-middle wrap-break-word">
                         {item.teacher?.name || (
                           <span className="text-slate-400 italic">Belum Ditugaskan</span>
                         )}
                       </td>
-                      <td className="border border-black py-2 px-2 text-center font-black font-mono">
+                      <td className="border border-black py-1.5 px-1 text-center font-black font-mono whitespace-nowrap align-middle">
                         {item.teacher?.invigilator_code || '-'}
                       </td>
-                      <td className="border border-black py-2 px-3 align-middle">
+                      <td className="border border-black py-1.5 px-1.5 align-middle">
                         {item.status === 'Hadir' ? (
-                          <div className="text-emerald-800 text-[11px] font-bold text-center">
+                          <div className="text-emerald-800 text-[10px] font-bold text-center whitespace-nowrap">
                             HADIR
                           </div>
                         ) : (
-                          <div className={`text-[10px] ${isOdd ? 'text-left pl-1' : 'text-right pr-2'} min-h-[28px] flex items-end`}>
-                            <span>{index + 1}. ..........................</span>
+                          <div
+                            className={`text-[10px] min-h-[26px] flex items-end whitespace-nowrap ${
+                              isOdd ? 'justify-start pl-0.5' : 'justify-end pr-0.5'
+                            }`}
+                          >
+                            <span>{index + 1}. ...............</span>
                           </div>
                         )}
                       </td>
-                      <td className="border border-black py-2 px-2 text-center text-[10px]">
+                      <td className="border border-black py-1.5 px-1 text-center text-[10px] align-middle wrap-break-word">
                         {item.status || item.notes || '-'}
                       </td>
                     </tr>
