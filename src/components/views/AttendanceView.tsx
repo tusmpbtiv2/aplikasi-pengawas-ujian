@@ -28,6 +28,9 @@ import { useToast } from '../../context/ToastContext';
 import { InvigilatorSchedule, Teacher, Subject, ExamSchedule, Room, Building } from '../../types/database';
 import {
   formatIndonesianDate,
+  formatIndonesianDayAndDate,
+  getDayNameFromDate,
+  INDONESIAN_MONTHS,
   formatGradeLevelsLabel,
   getSubjectGradeLevels,
 } from '../../lib/scheduleHelper';
@@ -327,24 +330,37 @@ export const AttendanceView: React.FC = () => {
   };
 
   // -------------------------------------------------------------
-  // REKAP BENDAHARA (Dihitung per Mata Pelajaran & Sesi)
+  // REKAP BENDAHARA (Dihitung per Hari/Tanggal & Jumlah Sesi)
   // -------------------------------------------------------------
-  const treasuryReport = useMemo(() => {
-    // We group by teacherId, and calculate per subject
-    interface SubjectBreakdown {
-      subjectId: string;
-      subjectName: string;
-      subjectCode: string;
-      count: number;
+  const treasuryDates = useMemo(() => {
+    if (treasuryDateFilter !== 'ALL') {
+      return [treasuryDateFilter];
     }
+    return uniqueDates;
+  }, [uniqueDates, treasuryDateFilter]);
 
+  const formatShortDayDate = (dateStr: string) => {
+    const dayName = getDayNameFromDate(dateStr);
+    const parts = dateStr.split('-');
+    if (parts.length === 3) {
+      const year = parts[0];
+      const monthIdx = parseInt(parts[1], 10) - 1;
+      const day = parseInt(parts[2], 10);
+      const shortMonth =
+        monthIdx >= 0 && monthIdx < 12 ? INDONESIAN_MONTHS[monthIdx].slice(0, 3) : parts[1];
+      return { dayName, shortDate: `${day} ${shortMonth} ${year}` };
+    }
+    return { dayName, shortDate: dateStr };
+  };
+
+  const treasuryReport = useMemo(() => {
     interface TeacherTreasuryItem {
       teacherId: string;
       teacherName: string;
       invigilatorCode: string;
       gender: string;
       employeeNumber: string;
-      subjectBreakdowns: SubjectBreakdown[];
+      sessionsByDate: Record<string, number>;
       totalSessionsAttended: number;
       totalHonor: number;
       allConfirmed: boolean;
@@ -362,7 +378,7 @@ export const AttendanceView: React.FC = () => {
           invigilatorCode: t.invigilator_code || '-',
           gender: t.gender,
           employeeNumber: t.employee_number || '-',
-          subjectBreakdowns: [],
+          sessionsByDate: {},
           totalSessionsAttended: 0,
           totalHonor: 0,
           allConfirmed: true,
@@ -386,9 +402,6 @@ export const AttendanceView: React.FC = () => {
       // Filter by treasury subject if set
       if (treasurySubjectFilter !== 'ALL' && exam.subject_id !== treasurySubjectFilter) return;
 
-      const subject = subjects.find((s) => s.id === exam.subject_id);
-      if (!subject) return;
-
       let item = teacherMap.get(inv.teacher_id);
       if (!item) {
         const t = teachers.find((tc) => tc.id === inv.teacher_id);
@@ -398,7 +411,7 @@ export const AttendanceView: React.FC = () => {
           invigilatorCode: t?.invigilator_code || '-',
           gender: t?.gender || 'Laki-laki',
           employeeNumber: t?.employee_number || '-',
-          subjectBreakdowns: [],
+          sessionsByDate: {},
           totalSessionsAttended: 0,
           totalHonor: 0,
           allConfirmed: true,
@@ -410,22 +423,10 @@ export const AttendanceView: React.FC = () => {
       if (!processedDuties.has(dutyKey)) {
         processedDuties.add(dutyKey);
         item.totalSessionsAttended += 1;
+        item.sessionsByDate[exam.exam_date] = (item.sessionsByDate[exam.exam_date] || 0) + 1;
 
         if (!inv.confirmed_by_admin) {
           item.allConfirmed = false;
-        }
-
-        // Add to subject breakdown
-        const existingSub = item.subjectBreakdowns.find((sb) => sb.subjectId === subject.id);
-        if (existingSub) {
-          existingSub.count += 1;
-        } else {
-          item.subjectBreakdowns.push({
-            subjectId: subject.id,
-            subjectName: subject.name,
-            subjectCode: subject.code,
-            count: 1,
-          });
         }
       }
     });
@@ -447,7 +448,6 @@ export const AttendanceView: React.FC = () => {
     teachers,
     invigilatorSchedules,
     examSchedules,
-    subjects,
     treasuryDateFilter,
     treasurySubjectFilter,
     settings?.honor_per_session,
@@ -463,34 +463,38 @@ export const AttendanceView: React.FC = () => {
     return treasuryReport.reduce((acc, curr) => acc + curr.totalHonor, 0);
   }, [treasuryReport]);
 
+  const dailySessionTotals = useMemo(() => {
+    const totals: Record<string, number> = {};
+    treasuryDates.forEach((date) => {
+      totals[date] = treasuryReport.reduce((acc, curr) => acc + (curr.sessionsByDate[date] || 0), 0);
+    });
+    return totals;
+  }, [treasuryReport, treasuryDates]);
+
   // Export Treasury to CSV
   const handleExportTreasuryCSV = () => {
     const rate = settings?.honor_per_session || honorPerSession || 40000;
     const headers = [
       'No',
       'Kode Pengawas',
-      'Nama Guru',
-      'Rincian Mata Pelajaran & Sesi',
-      'Total Sesi Hadir',
-      'Honor per Sesi (Rp)',
-      'Total Honor Diterima (Rp)',
-      'Status Verifikasi Admin',
+      'Nama Lengkap Guru',
+      ...treasuryDates.map((d) => `"${formatIndonesianDayAndDate(d)}"`),
+      'Total Sesi',
+      'Honor / Sesi (Rp)',
+      'Total Diterima (Rp)',
+      'Verifikasi',
     ];
 
     const rows = treasuryReport.map((t, idx) => {
-      const subjectDetail = t.subjectBreakdowns
-        .map((sb) => `${sb.subjectName} (${sb.count} sesi)`)
-        .join('; ');
-
       return [
         idx + 1,
         `"${t.invigilatorCode}"`,
         `"${t.teacherName}"`,
-        `"${subjectDetail}"`,
+        ...treasuryDates.map((d) => t.sessionsByDate[d] || 0),
         t.totalSessionsAttended,
         rate,
         t.totalHonor,
-        t.allConfirmed ? 'Sudah Diverifikasi' : 'Pending Verifikasi',
+        t.allConfirmed ? 'Diverifikasi' : 'Sebagian',
       ];
     });
 
@@ -999,7 +1003,7 @@ export const AttendanceView: React.FC = () => {
                   Laporan Rekapitulasi Kehadiran untuk Bendahara Sekolah
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Dihitung berdasarkan jumlah sesi dan mata pelajaran yang diawasi oleh masing-masing guru.
+                  Dihitung berdasarkan jumlah sesi yang dijaga masing-masing guru pada setiap hari dan tanggal ujian.
                 </p>
               </div>
 
@@ -1130,10 +1134,10 @@ export const AttendanceView: React.FC = () => {
           </div>
 
           {/* Treasury Breakdown Table */}
-          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden print:rounded-none print:border-black print:shadow-none">
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between print:border-black">
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                Daftar Rincian Pengawas & Honorarium per Mata Pelajaran
+                Daftar Rekapitulasi Pengawas & Honorarium per Hari / Tanggal
               </h3>
               <span className="text-[11px] text-slate-500">
                 {treasuryReport.length} guru pengawas terdaftar
@@ -1143,22 +1147,69 @@ export const AttendanceView: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                    <th className="py-3 px-4 w-12 text-center">No</th>
-                    <th className="py-3 px-4 w-28">Kode Pengawas</th>
-                    <th className="py-3 px-4">Nama Lengkap Guru</th>
-                    <th className="py-3 px-4">Rincian Mata Pelajaran Diawasi</th>
-                    <th className="py-3 px-4 text-center">Total Sesi</th>
-                    <th className="py-3 px-4 text-right">Honor / Sesi</th>
-                    <th className="py-3 px-4 text-right">Total Diterima</th>
-                    <th className="py-3 px-4 text-center">Verifikasi</th>
-                    <th className="py-3 px-4 w-28 text-center">Tanda Tangan</th>
+                  <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider print:bg-transparent print:border-black print:text-black">
+                    <th rowSpan={2} className="py-3 px-3 w-12 text-center border-r border-slate-200/80 print:border-black">
+                      No
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 w-28 text-center border-r border-slate-200/80 print:border-black">
+                      Kode Pengawas
+                    </th>
+                    <th rowSpan={2} className="py-3 px-4 min-w-[200px] border-r border-slate-200/80 print:border-black">
+                      Nama Lengkap Guru
+                    </th>
+                    <th
+                      colSpan={Math.max(treasuryDates.length, 1)}
+                      className="py-2 px-3 text-center border-b border-r border-slate-200/80 bg-blue-50/60 text-blue-900 print:bg-transparent print:border-black print:text-black"
+                    >
+                      Hari, Tanggal <span className="font-normal normal-case text-[10px] text-blue-700 print:text-black">(Jumlah Sesi)</span>
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 text-center border-r border-slate-200/80 print:border-black">
+                      Total Sesi
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 text-right border-r border-slate-200/80 print:border-black">
+                      Honor / Sesi
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 text-right border-r border-slate-200/80 print:border-black">
+                      Total Diterima
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 text-center border-r border-slate-200/80 print:border-black">
+                      Verifikasi
+                    </th>
+                    <th rowSpan={2} className="py-3 px-3 w-28 text-center">
+                      Tanda Tangan
+                    </th>
+                  </tr>
+                  <tr className="bg-blue-50/30 border-b border-slate-200 text-[10px] font-bold text-slate-700 print:bg-transparent print:border-black print:text-black">
+                    {treasuryDates.length === 0 ? (
+                      <th className="py-2 px-2 text-center border-r border-slate-200/80 print:border-black">
+                        -
+                      </th>
+                    ) : (
+                      treasuryDates.map((date) => {
+                        const { dayName, shortDate } = formatShortDayDate(date);
+                        return (
+                          <th
+                            key={date}
+                            title={formatIndonesianDayAndDate(date)}
+                            className="py-2 px-2 text-center min-w-[82px] border-r border-slate-200/80 whitespace-nowrap print:border-black"
+                          >
+                            <div className="font-bold text-slate-800 print:text-black">{dayName},</div>
+                            <div className="font-medium text-slate-500 text-[10px] print:text-black">
+                              {shortDate}
+                            </div>
+                          </th>
+                        );
+                      })
+                    )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 text-xs">
+                <tbody className="divide-y divide-slate-100 text-xs print:divide-black">
                   {treasuryReport.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-12 text-center text-slate-400">
+                      <td
+                        colSpan={8 + Math.max(treasuryDates.length, 1)}
+                        className="py-12 text-center text-slate-400"
+                      >
                         <DollarSign className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                         <p className="font-semibold">Belum ada data kehadiran pengawas yang terkonfirmasi</p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
@@ -1168,51 +1219,64 @@ export const AttendanceView: React.FC = () => {
                     </tr>
                   ) : (
                     treasuryReport.map((item, idx) => (
-                      <tr key={item.teacherId} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4 text-center font-bold text-slate-500">{idx + 1}</td>
-                        <td className="py-3 px-4">
-                          <span className="px-2 py-0.5 bg-slate-900 text-white rounded text-[10px] font-black tracking-wider">
+                      <tr key={item.teacherId} className="hover:bg-slate-50/70 transition-colors print:break-inside-avoid">
+                        <td className="py-3 px-3 text-center font-bold text-slate-500 border-r border-slate-100 print:border-black print:text-black">
+                          {idx + 1}
+                        </td>
+                        <td className="py-3 px-3 text-center border-r border-slate-100 print:border-black">
+                          <span className="px-2 py-0.5 bg-slate-900 text-white rounded text-[10px] font-black tracking-wider whitespace-nowrap print:bg-transparent print:text-black print:px-0">
                             {item.invigilatorCode}
                           </span>
                         </td>
-                        <td className="py-3 px-4">
-                          <div className="font-bold text-slate-900">{item.teacherName}</div>
-                          <div className="text-[10px] text-slate-400">NIP/Kode: {item.employeeNumber}</div>
+                        <td className="py-3 px-4 border-r border-slate-100 print:border-black">
+                          <div className="font-bold text-slate-900 print:text-black">{item.teacherName}</div>
+                          <div className="text-[10px] text-slate-400 print:hidden">NIP/Kode: {item.employeeNumber}</div>
                         </td>
-                        <td className="py-3 px-4">
-                          <div className="flex flex-wrap gap-1 max-w-md">
-                            {item.subjectBreakdowns.map((sb) => (
-                              <span
-                                key={sb.subjectId}
-                                className="px-2 py-0.5 bg-blue-50 text-blue-800 border border-blue-100 rounded text-[10px] font-semibold"
+                        {treasuryDates.length === 0 ? (
+                          <td className="py-3 px-2 text-center text-slate-400 border-r border-slate-100 print:border-black">
+                            -
+                          </td>
+                        ) : (
+                          treasuryDates.map((date) => {
+                            const count = item.sessionsByDate[date] || 0;
+                            return (
+                              <td
+                                key={date}
+                                className="py-3 px-2 text-center border-r border-slate-100 print:border-black"
                               >
-                                {sb.subjectName}: <strong>{sb.count}x</strong>
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-center font-black text-slate-800">
+                                {count > 0 ? (
+                                  <span className="inline-flex items-center justify-center min-w-[26px] h-6 px-1.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200/80 font-black text-xs print:bg-transparent print:border-none print:text-black">
+                                    {count}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300 font-medium print:text-slate-500">-</span>
+                                )}
+                              </td>
+                            );
+                          })
+                        )}
+                        <td className="py-3 px-3 text-center font-black text-slate-800 border-r border-slate-100 print:border-black print:text-black">
                           {item.totalSessionsAttended}
                         </td>
-                        <td className="py-3 px-4 text-right text-slate-600 font-mono">
+                        <td className="py-3 px-3 text-right text-slate-600 font-mono whitespace-nowrap border-r border-slate-100 print:border-black print:text-black">
                           Rp {(settings?.honor_per_session || honorPerSession).toLocaleString('id-ID')}
                         </td>
-                        <td className="py-3 px-4 text-right font-black text-emerald-700 font-mono text-sm">
+                        <td className="py-3 px-3 text-right font-black text-emerald-700 font-mono text-sm whitespace-nowrap border-r border-slate-100 print:border-black print:text-black">
                           Rp {item.totalHonor.toLocaleString('id-ID')}
                         </td>
-                        <td className="py-3 px-4 text-center">
+                        <td className="py-3 px-3 text-center border-r border-slate-100 print:border-black">
                           <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${
                               item.allConfirmed
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-amber-100 text-amber-800'
-                            }`}
+                            } print:bg-transparent print:text-black`}
                           >
                             {item.allConfirmed ? 'Diverifikasi' : 'Sebagian'}
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="h-8 border-b border-dashed border-slate-300"></div>
+                        <td className="py-3 px-3 text-center">
+                          <div className="h-8 border-b border-dashed border-slate-300 print:border-black"></div>
                         </td>
                       </tr>
                     ))
@@ -1220,13 +1284,32 @@ export const AttendanceView: React.FC = () => {
                 </tbody>
                 {treasuryReport.length > 0 && (
                   <tfoot>
-                    <tr className="bg-emerald-50/70 border-t-2 border-emerald-300 font-bold text-xs text-emerald-950">
-                      <td colSpan={4} className="py-3.5 px-4 text-right uppercase tracking-wider">
-                        Grand Total Honorarium:
+                    <tr className="bg-emerald-50/70 border-t-2 border-emerald-300 font-bold text-xs text-emerald-950 print:bg-transparent print:border-black print:text-black">
+                      <td
+                        colSpan={3}
+                        className="py-3.5 px-4 text-right uppercase tracking-wider border-r border-emerald-200/80 print:border-black"
+                      >
+                        Grand Total:
                       </td>
-                      <td className="py-3.5 px-4 text-center font-black">{grandTotalSessions} Sesi</td>
-                      <td className="py-3.5 px-4"></td>
-                      <td className="py-3.5 px-4 text-right font-black text-base text-emerald-900 font-mono">
+                      {treasuryDates.length === 0 ? (
+                        <td className="py-3.5 px-2 text-center border-r border-emerald-200/80 print:border-black">
+                          0
+                        </td>
+                      ) : (
+                        treasuryDates.map((date) => (
+                          <td
+                            key={date}
+                            className="py-3.5 px-2 text-center font-black text-blue-900 border-r border-emerald-200/80 print:border-black print:text-black"
+                          >
+                            {dailySessionTotals[date] || 0}
+                          </td>
+                        ))
+                      )}
+                      <td className="py-3.5 px-3 text-center font-black border-r border-emerald-200/80 print:border-black">
+                        {grandTotalSessions} Sesi
+                      </td>
+                      <td className="py-3.5 px-3 border-r border-emerald-200/80 print:border-black"></td>
+                      <td className="py-3.5 px-3 text-right font-black text-base text-emerald-900 font-mono whitespace-nowrap border-r border-emerald-200/80 print:border-black print:text-black">
                         Rp {grandTotalHonor.toLocaleString('id-ID')}
                       </td>
                       <td colSpan={2}></td>
